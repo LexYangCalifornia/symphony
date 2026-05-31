@@ -29,6 +29,7 @@ defmodule SymphonyElixir.HttpServer do
             server: true,
             http: [ip: ip, port: port],
             url: [host: normalize_host(host)],
+            check_origin: :conn,
             orchestrator: orchestrator,
             snapshot_timeout_ms: snapshot_timeout_ms,
             secret_key_base: secret_key_base()

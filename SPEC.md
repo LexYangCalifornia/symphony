@@ -1358,6 +1358,10 @@ Extension config:
   - Enables the HTTP server extension.
   - `0` requests an ephemeral port for local development and tests.
   - CLI `--port` overrides `server.port` when both are present.
+- `server.api_token` (string, OPTIONAL)
+  - When set, the JSON REST API requires a `Bearer` token in the `Authorization` header.
+  - MAY be a literal value or `$VAR_NAME`; canonical env var: `SYMPHONY_API_TOKEN`.
+  - When absent, the API is unauthenticated (suitable for trusted-network deployments).
 
 Enablement (extension):
 

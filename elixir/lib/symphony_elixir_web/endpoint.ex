@@ -5,10 +5,12 @@ defmodule SymphonyElixirWeb.Endpoint do
 
   use Phoenix.Endpoint, otp_app: :symphony_elixir
 
+  @session_signing_salt Base.encode64(:crypto.strong_rand_bytes(24), padding: false)
+
   @session_options [
     store: :cookie,
     key: "_symphony_elixir_key",
-    signing_salt: "symphony-session"
+    signing_salt: @session_signing_salt
   ]
 
   socket("/live", Phoenix.LiveView.Socket,
