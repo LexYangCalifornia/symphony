@@ -541,6 +541,7 @@ defmodule SymphonyElixir.CoreTest do
       |> Map.put(:running, %{issue_id => running_entry})
       |> Map.put(:claimed, MapSet.new([issue_id]))
       |> Map.put(:retry_attempts, %{})
+      |> Orchestrator.build_running_indexes()
     end)
 
     send(pid, {:DOWN, ref, :process, self(), :normal})
@@ -582,6 +583,7 @@ defmodule SymphonyElixir.CoreTest do
       |> Map.put(:running, %{issue_id => running_entry})
       |> Map.put(:claimed, MapSet.new([issue_id]))
       |> Map.put(:retry_attempts, %{})
+      |> Orchestrator.build_running_indexes()
     end)
 
     send(pid, {:DOWN, ref, :process, self(), :boom})
@@ -621,6 +623,7 @@ defmodule SymphonyElixir.CoreTest do
       |> Map.put(:running, %{issue_id => running_entry})
       |> Map.put(:claimed, MapSet.new([issue_id]))
       |> Map.put(:retry_attempts, %{})
+      |> Orchestrator.build_running_indexes()
     end)
 
     send(pid, {:DOWN, ref, :process, self(), :boom})
@@ -709,11 +712,13 @@ defmodule SymphonyElixir.CoreTest do
       worker_max_concurrent_agents_per_host: 1
     )
 
-    state = %Orchestrator.State{
-      running: %{
-        "issue-1" => %{worker_host: "worker-a"}
+    state =
+      %Orchestrator.State{
+        running: %{
+          "issue-1" => %{worker_host: "worker-a"}
+        }
       }
-    }
+      |> Orchestrator.build_running_indexes()
 
     assert Orchestrator.select_worker_host_for_test(state, nil) == "worker-b"
   end
@@ -724,12 +729,14 @@ defmodule SymphonyElixir.CoreTest do
       worker_max_concurrent_agents_per_host: 1
     )
 
-    state = %Orchestrator.State{
-      running: %{
-        "issue-1" => %{worker_host: "worker-a"},
-        "issue-2" => %{worker_host: "worker-b"}
+    state =
+      %Orchestrator.State{
+        running: %{
+          "issue-1" => %{worker_host: "worker-a"},
+          "issue-2" => %{worker_host: "worker-b"}
+        }
       }
-    }
+      |> Orchestrator.build_running_indexes()
 
     assert Orchestrator.select_worker_host_for_test(state, nil) == :no_worker_capacity
   end
@@ -740,12 +747,14 @@ defmodule SymphonyElixir.CoreTest do
       worker_max_concurrent_agents_per_host: 2
     )
 
-    state = %Orchestrator.State{
-      running: %{
-        "issue-1" => %{worker_host: "worker-a"},
-        "issue-2" => %{worker_host: "worker-b"}
+    state =
+      %Orchestrator.State{
+        running: %{
+          "issue-1" => %{worker_host: "worker-a"},
+          "issue-2" => %{worker_host: "worker-b"}
+        }
       }
-    }
+      |> Orchestrator.build_running_indexes()
 
     assert Orchestrator.select_worker_host_for_test(state, "worker-a") == "worker-a"
   end

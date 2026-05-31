@@ -38,7 +38,10 @@ defmodule SymphonyElixir.Orchestrator do
       claimed: MapSet.new(),
       retry_attempts: %{},
       codex_totals: nil,
-      codex_rate_limits: nil
+      codex_rate_limits: nil,
+      ref_index: %{},
+      state_index: %{},
+      worker_host_index: %{}
     ]
   end
 
@@ -118,9 +121,9 @@ defmodule SymphonyElixir.Orchestrator do
 
   def handle_info(
         {:DOWN, ref, :process, _pid, reason},
-        %{running: running} = state
+        %{running: _running} = state
       ) do
-    case find_issue_id_for_ref(running, ref) do
+    case find_issue_id_for_ref(state, ref) do
       nil ->
         {:noreply, state}
 
@@ -176,7 +179,7 @@ defmodule SymphonyElixir.Orchestrator do
           |> maybe_put_runtime_value(:workspace_path, runtime_info[:workspace_path])
 
         notify_dashboard()
-        {:noreply, %{state | running: Map.put(running, issue_id, updated_running_entry)}}
+        {:noreply, put_running(state, issue_id, updated_running_entry)}
     end
   end
 
@@ -195,9 +198,10 @@ defmodule SymphonyElixir.Orchestrator do
           state
           |> apply_codex_token_delta(token_delta)
           |> apply_codex_rate_limits(update)
+          |> put_running(issue_id, updated_running_entry)
 
         notify_dashboard()
-        {:noreply, %{state | running: Map.put(running, issue_id, updated_running_entry)}}
+        {:noreply, state}
     end
   end
 
@@ -333,6 +337,17 @@ defmodule SymphonyElixir.Orchestrator do
     select_worker_host(state, preferred_worker_host)
   end
 
+  @doc false
+  @spec build_running_indexes(%State{}) :: %State{}
+  def build_running_indexes(%State{} = state) do
+    Enum.reduce(state.running, %{state | ref_index: %{}, state_index: %{}, worker_host_index: %{}}, fn {issue_id, entry}, acc ->
+      acc
+      |> add_to_ref_index(entry[:ref], issue_id)
+      |> add_to_state_index(running_entry_issue_state(entry), issue_id)
+      |> add_to_worker_host_index(Map.get(entry, :worker_host), issue_id)
+    end)
+  end
+
   defp reconcile_running_issue_states([], state, _active_states, _terminal_states), do: state
 
   defp reconcile_running_issue_states([issue | rest], state, active_states, terminal_states) do
@@ -405,7 +420,7 @@ defmodule SymphonyElixir.Orchestrator do
   defp refresh_running_issue_state(%State{} = state, %Issue{} = issue) do
     case Map.get(state.running, issue.id) do
       %{issue: _} = running_entry ->
-        %{state | running: Map.put(state.running, issue.id, %{running_entry | issue: issue})}
+        put_running(state, issue.id, %{running_entry | issue: issue})
 
       _ ->
         state
@@ -433,10 +448,11 @@ defmodule SymphonyElixir.Orchestrator do
           Process.demonitor(ref, [:flush])
         end
 
+        state = delete_running(state, issue_id)
+
         %{
           state
-          | running: Map.delete(state.running, issue_id),
-            claimed: MapSet.delete(state.claimed, issue_id),
+          | claimed: MapSet.delete(state.claimed, issue_id),
             retry_attempts: Map.delete(state.retry_attempts, issue_id)
         }
 
@@ -562,30 +578,23 @@ defmodule SymphonyElixir.Orchestrator do
       !MapSet.member?(claimed, issue.id) and
       !Map.has_key?(running, issue.id) and
       available_slots(state) > 0 and
-      state_slots_available?(issue, running) and
+      state_slots_available?(issue, state) and
       worker_slots_available?(state)
   end
 
   defp should_dispatch_issue?(_issue, _state, _active_states, _terminal_states), do: false
 
-  defp state_slots_available?(%Issue{state: issue_state}, running) when is_map(running) do
+  defp state_slots_available?(%Issue{state: issue_state}, %State{state_index: state_index}) do
     limit = Config.max_concurrent_agents_for_state(issue_state)
-    used = running_issue_count_for_state(running, issue_state)
+    used = indexed_state_count(state_index, issue_state)
     limit > used
   end
 
-  defp state_slots_available?(_issue, _running), do: false
+  defp state_slots_available?(_issue, _state), do: false
 
-  defp running_issue_count_for_state(running, issue_state) when is_map(running) do
-    normalized_state = normalize_issue_state(issue_state)
-
-    Enum.count(running, fn
-      {_id, %{issue: %Issue{state: state_name}}} ->
-        normalize_issue_state(state_name) == normalized_state
-
-      _ ->
-        false
-    end)
+  defp indexed_state_count(state_index, issue_state) when is_map(state_index) do
+    normalized = normalize_issue_state(issue_state)
+    state_index |> Map.get(normalized, MapSet.new()) |> MapSet.size()
   end
 
   defp candidate_issue?(
@@ -699,36 +708,38 @@ defmodule SymphonyElixir.Orchestrator do
 
         Logger.info("Dispatching issue to agent: #{issue_context(issue)} pid=#{inspect(pid)} attempt=#{inspect(attempt)} worker_host=#{worker_host || "local"}")
 
-        running =
-          Map.put(state.running, issue.id, %{
-            pid: pid,
-            ref: ref,
-            identifier: issue.identifier,
-            issue: issue,
-            worker_host: worker_host,
-            workspace_path: nil,
-            session_id: nil,
-            last_codex_message: nil,
-            last_codex_timestamp: nil,
-            last_codex_event: nil,
-            codex_app_server_pid: nil,
-            codex_input_tokens: 0,
-            codex_output_tokens: 0,
-            codex_total_tokens: 0,
-            codex_last_reported_input_tokens: 0,
-            codex_last_reported_output_tokens: 0,
-            codex_last_reported_total_tokens: 0,
-            turn_count: 0,
-            retry_attempt: normalize_retry_attempt(attempt),
-            started_at: DateTime.utc_now()
-          })
-
-        %{
-          state
-          | running: running,
-            claimed: MapSet.put(state.claimed, issue.id),
-            retry_attempts: Map.delete(state.retry_attempts, issue.id)
+        running_entry = %{
+          pid: pid,
+          ref: ref,
+          identifier: issue.identifier,
+          issue: issue,
+          worker_host: worker_host,
+          workspace_path: nil,
+          session_id: nil,
+          last_codex_message: nil,
+          last_codex_timestamp: nil,
+          last_codex_event: nil,
+          codex_app_server_pid: nil,
+          codex_input_tokens: 0,
+          codex_output_tokens: 0,
+          codex_total_tokens: 0,
+          codex_last_reported_input_tokens: 0,
+          codex_last_reported_output_tokens: 0,
+          codex_last_reported_total_tokens: 0,
+          turn_count: 0,
+          retry_attempt: normalize_retry_attempt(attempt),
+          started_at: DateTime.utc_now()
         }
+
+        state
+        |> put_running(issue.id, running_entry)
+        |> then(fn s ->
+          %{
+            s
+            | claimed: MapSet.put(s.claimed, issue.id),
+              retry_attempts: Map.delete(s.retry_attempts, issue.id)
+          }
+        end)
 
       {:error, reason} ->
         Logger.error("Unable to spawn agent for #{issue_context(issue)}: #{inspect(reason)}")
@@ -1002,16 +1013,14 @@ defmodule SymphonyElixir.Orchestrator do
     hosts
     |> Enum.with_index()
     |> Enum.min_by(fn {host, index} ->
-      {running_worker_host_count(state.running, host), index}
+      {indexed_worker_host_count(state, host), index}
     end)
     |> elem(0)
   end
 
-  defp running_worker_host_count(running, worker_host) when is_map(running) and is_binary(worker_host) do
-    Enum.count(running, fn
-      {_issue_id, %{worker_host: ^worker_host}} -> true
-      _ -> false
-    end)
+  defp indexed_worker_host_count(%State{worker_host_index: worker_host_index}, worker_host)
+       when is_binary(worker_host) do
+    worker_host_index |> Map.get(worker_host, MapSet.new()) |> MapSet.size()
   end
 
   defp worker_slots_available?(%State{} = state) do
@@ -1025,7 +1034,7 @@ defmodule SymphonyElixir.Orchestrator do
   defp worker_host_slots_available?(%State{} = state, worker_host) when is_binary(worker_host) do
     case Config.settings!().worker.max_concurrent_agents_per_host do
       limit when is_integer(limit) and limit > 0 ->
-        running_worker_host_count(state.running, worker_host) < limit
+        indexed_worker_host_count(state, worker_host) < limit
 
       _ ->
         true
@@ -1042,11 +1051,8 @@ defmodule SymphonyElixir.Orchestrator do
     end)
   end
 
-  defp find_issue_id_for_ref(running, ref) do
-    running
-    |> Enum.find_value(fn {issue_id, %{ref: running_ref}} ->
-      if running_ref == ref, do: issue_id
-    end)
+  defp find_issue_id_for_ref(%State{ref_index: ref_index}, ref) do
+    Map.get(ref_index, ref)
   end
 
   defp running_entry_session_id(%{session_id: session_id}) when is_binary(session_id),
@@ -1271,8 +1277,98 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   defp pop_running_entry(state, issue_id) do
-    {Map.get(state.running, issue_id), %{state | running: Map.delete(state.running, issue_id)}}
+    {Map.get(state.running, issue_id), delete_running(state, issue_id)}
   end
+
+  defp put_running(%State{} = state, issue_id, running_entry) do
+    state = delete_running(state, issue_id)
+
+    %{state | running: Map.put(state.running, issue_id, running_entry)}
+    |> add_to_ref_index(running_entry[:ref], issue_id)
+    |> add_to_state_index(running_entry_issue_state(running_entry), issue_id)
+    |> add_to_worker_host_index(Map.get(running_entry, :worker_host), issue_id)
+  end
+
+  defp delete_running(%State{} = state, issue_id) do
+    case Map.get(state.running, issue_id) do
+      nil ->
+        state
+
+      old_entry ->
+        %{state | running: Map.delete(state.running, issue_id)}
+        |> remove_from_ref_index(old_entry[:ref])
+        |> remove_from_state_index(running_entry_issue_state(old_entry), issue_id)
+        |> remove_from_worker_host_index(Map.get(old_entry, :worker_host), issue_id)
+    end
+  end
+
+  defp running_entry_issue_state(%{issue: %Issue{state: state}}) when is_binary(state), do: state
+  defp running_entry_issue_state(_), do: nil
+
+  defp add_to_ref_index(state, ref, issue_id) when is_reference(ref) do
+    %{state | ref_index: Map.put(state.ref_index, ref, issue_id)}
+  end
+
+  defp add_to_ref_index(state, _ref, _issue_id), do: state
+
+  defp remove_from_ref_index(state, ref) when is_reference(ref) do
+    %{state | ref_index: Map.delete(state.ref_index, ref)}
+  end
+
+  defp remove_from_ref_index(state, _ref), do: state
+
+  defp add_to_state_index(state, issue_state, issue_id) when is_binary(issue_state) do
+    normalized = normalize_issue_state(issue_state)
+    ids = Map.get(state.state_index, normalized, MapSet.new())
+    %{state | state_index: Map.put(state.state_index, normalized, MapSet.put(ids, issue_id))}
+  end
+
+  defp add_to_state_index(state, _issue_state, _issue_id), do: state
+
+  defp remove_from_state_index(state, issue_state, issue_id) when is_binary(issue_state) do
+    normalized = normalize_issue_state(issue_state)
+
+    case Map.get(state.state_index, normalized) do
+      nil ->
+        state
+
+      ids ->
+        updated = MapSet.delete(ids, issue_id)
+
+        if MapSet.size(updated) == 0 do
+          %{state | state_index: Map.delete(state.state_index, normalized)}
+        else
+          %{state | state_index: Map.put(state.state_index, normalized, updated)}
+        end
+    end
+  end
+
+  defp remove_from_state_index(state, _issue_state, _issue_id), do: state
+
+  defp add_to_worker_host_index(state, worker_host, issue_id) when is_binary(worker_host) do
+    ids = Map.get(state.worker_host_index, worker_host, MapSet.new())
+    %{state | worker_host_index: Map.put(state.worker_host_index, worker_host, MapSet.put(ids, issue_id))}
+  end
+
+  defp add_to_worker_host_index(state, _worker_host, _issue_id), do: state
+
+  defp remove_from_worker_host_index(state, worker_host, issue_id) when is_binary(worker_host) do
+    case Map.get(state.worker_host_index, worker_host) do
+      nil ->
+        state
+
+      ids ->
+        updated = MapSet.delete(ids, issue_id)
+
+        if MapSet.size(updated) == 0 do
+          %{state | worker_host_index: Map.delete(state.worker_host_index, worker_host)}
+        else
+          %{state | worker_host_index: Map.put(state.worker_host_index, worker_host, updated)}
+        end
+    end
+  end
+
+  defp remove_from_worker_host_index(state, _worker_host, _issue_id), do: state
 
   defp record_session_completion_totals(state, running_entry) when is_map(running_entry) do
     runtime_seconds = running_seconds(running_entry.started_at, DateTime.utc_now())
@@ -1309,7 +1405,7 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   defp dispatch_slots_available?(%Issue{} = issue, %State{} = state) do
-    available_slots(state) > 0 and state_slots_available?(issue, state.running)
+    available_slots(state) > 0 and state_slots_available?(issue, state)
   end
 
   defp apply_codex_token_delta(
