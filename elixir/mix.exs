@@ -35,6 +35,7 @@ defmodule SymphonyElixir.MixProject do
           SymphonyElixirWeb.Presenter,
           SymphonyElixirWeb.StaticAssetController,
           SymphonyElixirWeb.StaticAssets,
+          SymphonyElixirWeb.Plugs.ApiAuth,
           SymphonyElixirWeb.Router,
           SymphonyElixirWeb.Router.Helpers
         ]

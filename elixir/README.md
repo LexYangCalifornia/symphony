@@ -150,6 +150,9 @@ codex:
   reload error until the file is fixed.
 - `server.port` or CLI `--port` enables the optional Phoenix LiveView dashboard and JSON API at
   `/`, `/api/v1/state`, `/api/v1/<issue_identifier>`, and `/api/v1/refresh`.
+- `server.api_token` (or `SYMPHONY_API_TOKEN` env var) enables bearer-token authentication on the
+  JSON API. When set, requests must include `Authorization: Bearer <token>`. When absent, the API
+  is unauthenticated for backwards compatibility with trusted-network deployments.
 
 ## Web dashboard
 

@@ -251,12 +251,13 @@ defmodule SymphonyElixir.Config.Schema do
     embedded_schema do
       field(:port, :integer)
       field(:host, :string, default: "127.0.0.1")
+      field(:api_token, :string)
     end
 
     @spec changeset(%__MODULE__{}, map()) :: Ecto.Changeset.t()
     def changeset(schema, attrs) do
       schema
-      |> cast(attrs, [:port, :host], empty_values: [])
+      |> cast(attrs, [:port, :host, :api_token], empty_values: [])
       |> validate_number(:port, greater_than_or_equal_to: 0)
     end
   end
@@ -383,7 +384,12 @@ defmodule SymphonyElixir.Config.Schema do
         turn_sandbox_policy: normalize_optional_map(settings.codex.turn_sandbox_policy)
     }
 
-    %{settings | tracker: tracker, workspace: workspace, codex: codex}
+    server = %{
+      settings.server
+      | api_token: resolve_secret_setting(settings.server.api_token, System.get_env("SYMPHONY_API_TOKEN"))
+    }
+
+    %{settings | tracker: tracker, workspace: workspace, codex: codex, server: server}
   end
 
   defp normalize_keys(value) when is_map(value) do
